@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Hello World</string>
-    <string name="hello_message">Hello, World!</string>
+    <string name="app_name">Music Player</string>
     <string name="unknown_title">Unknown title</string>
     <string name="unknown_artist">Unknown artist</string>
     <string name="permission_needed">Permission is needed to list the audio files on this device.</string>
@@ -9,4 +8,9 @@
     <string name="no_audio_files">No audio files found on this device.</string>
     <string name="grant_permission">Grant permission</string>
     <string name="load_failed">Could not load audio files.</string>
+    <string name="nothing_playing">Nothing playing</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="previous">Prev</string>
+    <string name="next">Next</string>
 </resources>
