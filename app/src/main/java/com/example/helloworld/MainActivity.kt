@@ -11,7 +11,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
@@ -21,7 +23,9 @@ import android.view.WindowInsetsController
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ListView
+import android.widget.SeekBar
 import android.widget.TextView
+import java.util.Locale
 
 class MainActivity : Activity(), PlaybackService.Listener {
 
@@ -33,10 +37,22 @@ class MainActivity : Activity(), PlaybackService.Listener {
     private lateinit var nowPlayingTitle: TextView
     private lateinit var nowPlayingArtist: TextView
     private lateinit var playPauseButton: Button
+    private lateinit var seekBar: SeekBar
+    private lateinit var elapsedText: TextView
+    private lateinit var totalText: TextView
 
     private var service: PlaybackService? = null
     private var bound = false
     private var permissionDenied = false
+    private var userSeeking = false
+
+    private val progressHandler = Handler(Looper.getMainLooper())
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            updateProgress()
+            progressHandler.postDelayed(this, PROGRESS_UPDATE_INTERVAL_MS)
+        }
+    }
 
     private val audioPermission: String
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -73,6 +89,9 @@ class MainActivity : Activity(), PlaybackService.Listener {
         nowPlayingTitle = findViewById(R.id.nowPlayingTitle)
         nowPlayingArtist = findViewById(R.id.nowPlayingArtist)
         playPauseButton = findViewById(R.id.playPauseButton)
+        seekBar = findViewById(R.id.seekBar)
+        elapsedText = findViewById(R.id.elapsedText)
+        totalText = findViewById(R.id.totalText)
 
         applyEdgeToEdge(root)
 
@@ -100,6 +119,25 @@ class MainActivity : Activity(), PlaybackService.Listener {
                 sendServiceAction(PlaybackService.ACTION_NEXT)
             }
         }
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    elapsedText.text = formatTime(progress)
+                }
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                userSeeking = true
+            }
+
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                userSeeking = false
+                val svc = service
+                if (svc != null && svc.tracks.isNotEmpty()) {
+                    sendSeek(bar?.progress ?: 0)
+                }
+            }
+        })
 
         if (hasAudioPermission()) {
             maybeRequestNotificationPermission()
@@ -116,9 +154,13 @@ class MainActivity : Activity(), PlaybackService.Listener {
             val intent = Intent(this, PlaybackService::class.java)
             bound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         }
+        progressHandler.removeCallbacks(progressRunnable)
+        progressHandler.post(progressRunnable)
     }
 
     override fun onStop() {
+        progressHandler.removeCallbacks(progressRunnable)
+        userSeeking = false
         service?.setListener(null)
         if (bound) {
             unbindService(serviceConnection)
@@ -236,6 +278,52 @@ class MainActivity : Activity(), PlaybackService.Listener {
         nowPlayingTitle.text = track?.title ?: getString(R.string.nothing_playing)
         nowPlayingArtist.text = track?.artist ?: ""
         playPauseButton.text = getString(if (svc.isPlaying) R.string.pause else R.string.play)
+        updateProgress()
+    }
+
+    private fun updateProgress() {
+        val svc = service
+        val duration = svc?.currentDuration() ?: 0
+        val position = svc?.currentPosition() ?: 0
+        val hasTrack = svc?.currentTrack() != null
+        seekBar.isEnabled = hasTrack && duration > 0
+        if (duration > 0) {
+            if (seekBar.max != duration) {
+                seekBar.max = duration
+            }
+            totalText.text = formatTime(duration)
+            if (!userSeeking) {
+                val clamped = position.coerceIn(0, duration)
+                seekBar.progress = clamped
+                elapsedText.text = formatTime(clamped)
+            }
+        } else {
+            seekBar.max = 0
+            totalText.text = formatTime(0)
+            if (!userSeeking) {
+                seekBar.progress = 0
+                elapsedText.text = formatTime(0)
+            }
+        }
+    }
+
+    private fun formatTime(ms: Int): String {
+        val totalSeconds = ms.coerceAtLeast(0) / 1000
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
+    private fun sendSeek(positionMs: Int) {
+        val intent = Intent(this, PlaybackService::class.java)
+            .setAction(PlaybackService.ACTION_SEEK)
+            .putExtra(PlaybackService.EXTRA_POSITION, positionMs)
+        startPlaybackService(intent)
     }
 
     private fun sendPlayIndex(index: Int) {
@@ -343,5 +431,6 @@ class MainActivity : Activity(), PlaybackService.Listener {
     companion object {
         private const val REQUEST_RUNTIME_PERMISSIONS = 1001
         private const val REQUEST_NOTIFICATION_PERMISSION = 1002
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
     }
 }

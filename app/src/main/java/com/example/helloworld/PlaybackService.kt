@@ -72,6 +72,28 @@ class PlaybackService : Service() {
 
     fun currentTrack(): Track? = queue.getOrNull(currentIndex)
 
+    fun currentPosition(): Int {
+        val mp = player ?: return 0
+        return runCatching { mp.currentPosition }.getOrDefault(0).coerceAtLeast(0)
+    }
+
+    fun currentDuration(): Int {
+        val mp = player ?: return 0
+        return runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
+    }
+
+    fun seekTo(positionMs: Int) {
+        val mp = player ?: return
+        val duration = currentDuration()
+        val target = if (duration > 0) {
+            positionMs.coerceIn(0, duration)
+        } else {
+            positionMs.coerceAtLeast(0)
+        }
+        runCatching { mp.seekTo(target) }
+        notifyPlaybackChanged()
+    }
+
     private val audioPermission: String
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.Manifest.permission.READ_MEDIA_AUDIO
@@ -156,6 +178,7 @@ class PlaybackService : Service() {
                 override fun onPause() = pausePlayback()
                 override fun onSkipToNext() = playNext()
                 override fun onSkipToPrevious() = playPrevious()
+                override fun onSeekTo(pos: Long) = seekTo(pos.toInt())
                 override fun onStop() = stopPlaybackAndStopSelf()
             })
             setFlags(
@@ -210,6 +233,10 @@ class PlaybackService : Service() {
             ACTION_TOGGLE -> togglePlayback()
             ACTION_PREV -> playPrevious()
             ACTION_NEXT -> playNext()
+            ACTION_SEEK -> {
+                val position = intent?.getIntExtra(EXTRA_POSITION, 0) ?: 0
+                seekTo(position)
+            }
             else -> notifyPlaybackChanged()
         }
         return START_NOT_STICKY
@@ -399,24 +426,32 @@ class PlaybackService : Service() {
             PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_SKIP_TO_NEXT or
             PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackState.ACTION_SEEK_TO or
             PlaybackState.ACTION_STOP
+        val position = if (player != null) {
+            currentPosition().toLong()
+        } else {
+            PlaybackState.PLAYBACK_POSITION_UNKNOWN
+        }
         mediaSession.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
                 .setState(
                     state,
-                    PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                    position,
                     if (playing) 1f else 0f
                 )
                 .build()
         )
         if (track != null) {
-            mediaSession.setMetadata(
-                MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
-                    .build()
-            )
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
+            val duration = currentDuration()
+            if (duration > 0) {
+                metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration.toLong())
+            }
+            mediaSession.setMetadata(metadata.build())
         } else {
             mediaSession.setMetadata(null)
         }
@@ -660,8 +695,10 @@ class PlaybackService : Service() {
         const val ACTION_TOGGLE = "com.example.helloworld.action.TOGGLE"
         const val ACTION_PREV = "com.example.helloworld.action.PREV"
         const val ACTION_NEXT = "com.example.helloworld.action.NEXT"
+        const val ACTION_SEEK = "com.example.helloworld.action.SEEK"
         const val ACTION_STOP = "com.example.helloworld.action.STOP"
         const val EXTRA_INDEX = "extra_index"
+        const val EXTRA_POSITION = "extra_position"
 
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 42
