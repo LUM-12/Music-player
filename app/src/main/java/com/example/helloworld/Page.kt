@@ -41,6 +41,8 @@ abstract class Page(val activity: MainActivity) {
     open fun onShown() {}
 
     open fun onHidden() {}
+
+    open fun onDestroy() {}
 }
 
 /**
@@ -119,6 +121,9 @@ class PageManager(
 
     fun dispose() {
         cancelTransition(removeBlocker = true)
+        for (page in pages) {
+            page.onDestroy()
+        }
     }
 
     private fun switchTo(

@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -66,6 +67,8 @@ class PlaybackService : Service() {
     private var isForeground = false
     private var noisyReceiverRegistered = false
     private var listener: Listener? = null
+    private var currentArt: Bitmap? = null
+    private lateinit var albumArtLoader: AlbumArtLoader
 
     val isPlaying: Boolean
         get() = player?.isPlaying == true
@@ -171,6 +174,7 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        albumArtLoader = AlbumArtLoader(this)
         createNotificationChannel()
         mediaSession = MediaSession(this, "MusicPlayerSession").apply {
             setCallback(object : MediaSession.Callback() {
@@ -247,6 +251,10 @@ class PlaybackService : Service() {
             unregisterReceiver(noisyReceiver)
             noisyReceiverRegistered = false
         }
+        if (::albumArtLoader.isInitialized) {
+            albumArtLoader.shutdown()
+        }
+        currentArt = null
         releasePlayer(abandonFocus = true)
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -387,6 +395,7 @@ class PlaybackService : Service() {
                     .setMediaSession(mediaSession.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
+        currentArt?.let { builder.setLargeIcon(it) }
         return builder.build()
     }
 
@@ -451,6 +460,10 @@ class PlaybackService : Service() {
             if (duration > 0) {
                 metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration.toLong())
             }
+            currentArt?.let { art ->
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+                metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+            }
             mediaSession.setMetadata(metadata.build())
         } else {
             mediaSession.setMetadata(null)
@@ -483,6 +496,7 @@ class PlaybackService : Service() {
         releasePlayer(abandonFocus = false)
         if (!isFailureSkip) consecutiveFailures = 0
         currentIndex = index
+        requestAlbumArt(queue[index])
         mediaSession.isActive = true
         updateMediaSession()
 
@@ -501,6 +515,24 @@ class PlaybackService : Service() {
         }
         mp.start()
         notifyPlaybackChanged()
+    }
+
+    private fun requestAlbumArt(track: Track) {
+        currentArt = null
+        if (!::albumArtLoader.isInitialized) return
+        val trackId = track.id
+        albumArtLoader.load(track.uri, ALBUM_ART_SIZE_PX) { bitmap ->
+            if (currentTrack()?.id != trackId) {
+                bitmap?.recycle()
+                return@load
+            }
+            if (bitmap == null) return@load
+            currentArt = bitmap
+            updateMediaSession()
+            if (isForeground) {
+                notificationManager.notify(NOTIFICATION_ID, buildNotification())
+            }
+        }
     }
 
     private fun ensureForeground() {
@@ -634,6 +666,10 @@ class PlaybackService : Service() {
 
     private fun stopPlaybackAndStopSelf() {
         resumeOnFocusGain = false
+        if (::albumArtLoader.isInitialized) {
+            albumArtLoader.clear()
+        }
+        currentArt = null
         releasePlayer(abandonFocus = true)
         currentIndex = -1
         consecutiveFailures = 0
@@ -702,6 +738,7 @@ class PlaybackService : Service() {
 
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 42
+        private const val ALBUM_ART_SIZE_PX = 512
         private const val REQUEST_CONTENT = 1
         private const val REQUEST_PREV = 2
         private const val REQUEST_TOGGLE = 3

@@ -4,6 +4,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
@@ -12,12 +13,17 @@ class NowPlayingPage(activity: MainActivity) : Page(activity) {
 
     override val id = PAGE_ID
 
+    private lateinit var albumArt: ImageView
+    private lateinit var albumArtLoader: AlbumArtLoader
     private lateinit var nowPlayingTitle: TextView
     private lateinit var nowPlayingArtist: TextView
     private lateinit var playPauseButton: Button
     private lateinit var seekBar: SeekBar
     private lateinit var elapsedText: TextView
     private lateinit var totalText: TextView
+    private var artTargetSizePx = 1
+    private var artTrackId: Long? = null
+    private var artInitialized = false
     private var userSeeking = false
 
     override fun onCreateView(
@@ -26,6 +32,9 @@ class NowPlayingPage(activity: MainActivity) : Page(activity) {
     ): View = inflater.inflate(R.layout.page_now_playing, container, false)
 
     override fun onViewCreated(view: View) {
+        albumArt = view.findViewById(R.id.albumArt)
+        albumArtLoader = AlbumArtLoader(activity)
+        artTargetSizePx = activity.resources.getDimensionPixelSize(R.dimen.album_art_size)
         nowPlayingTitle = view.findViewById(R.id.nowPlayingTitle)
         nowPlayingArtist = view.findViewById(R.id.nowPlayingArtist)
         playPauseButton = view.findViewById(R.id.playPauseButton)
@@ -63,11 +72,41 @@ class NowPlayingPage(activity: MainActivity) : Page(activity) {
         })
     }
 
+    override fun onDestroy() {
+        if (::albumArtLoader.isInitialized) {
+            albumArtLoader.shutdown()
+        }
+    }
+
     fun updateNowPlaying(track: Track?, isPlaying: Boolean) {
         nowPlayingTitle.text = track?.title ?: activity.getString(R.string.nothing_playing)
         nowPlayingArtist.text = track?.artist ?: ""
         playPauseButton.text =
             activity.getString(if (isPlaying) R.string.pause else R.string.play)
+        updateAlbumArt(track)
+    }
+
+    private fun updateAlbumArt(track: Track?) {
+        val newTrackId = track?.id
+        if (artInitialized && newTrackId == artTrackId) return
+        artInitialized = true
+        artTrackId = newTrackId
+
+        // Clear the previous song's art synchronously so quick skips never show it.
+        albumArt.setImageResource(R.drawable.ic_album_art_placeholder)
+        if (track == null) {
+            albumArtLoader.clear()
+            return
+        }
+        val requestedTrackId = track.id
+        albumArtLoader.load(track.uri, artTargetSizePx) { bitmap ->
+            if (artTrackId != requestedTrackId) return@load
+            if (bitmap != null) {
+                albumArt.setImageBitmap(bitmap)
+            } else {
+                albumArt.setImageResource(R.drawable.ic_album_art_placeholder)
+            }
+        }
     }
 
     fun updateProgress(duration: Int, position: Int, hasTrack: Boolean) {
