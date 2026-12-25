@@ -4,10 +4,14 @@
 
 Minimal Kotlin Android music player (no AndroidX, no external dependencies).
 
-- `app/src/main/java/com/example/helloworld/MainActivity.kt` – single activity: runtime permissions, audio list, bottom player bar (seek bar, elapsed/total time, transport buttons), binds to `PlaybackService`.
+- `app/src/main/java/com/example/helloworld/MainActivity.kt` – single activity: runtime permissions, service binding, playback actions/progress forwarding, back handling (including `OnBackInvokedCallback` on API 33+), and hosting the page manager. Page UI lives in page classes.
+- `app/src/main/java/com/example/helloworld/Page.kt` – `Page` base class (view + lifecycle hooks) and `PageManager` (registers pages, toggles views via visibility, back stack, saves/restores current page and back stack across rotation).
+- `app/src/main/java/com/example/helloworld/SongListPage.kt` – page 1: message/permission state, song list (`ListView` with `TrackAdapter`), compact mini player (title, artist, play/pause; tapping opens Now Playing).
+- `app/src/main/java/com/example/helloworld/NowPlayingPage.kt` – page 2: title, artist, back button, previous/play-pause/next, seek bar and elapsed/total time.
 - `app/src/main/java/com/example/helloworld/PlaybackService.kt` – foreground `mediaPlayback` service owning `MediaPlayer`, audio focus/noisy handling, queue, `MediaSession` (metadata, playback state/progress, seek callback), and notification controls.
 - `app/src/main/java/com/example/helloworld/Track.kt` – track data class (id, title, artist, content URI).
-- `app/src/main/res/layout/` – `activity_main.xml` (list + player bar) and `audio_list_item.xml`.
+- `app/src/main/res/layout/` – `activity_main.xml` (root + `pageContainer`), `page_song_list.xml`, `page_now_playing.xml`, and `audio_list_item.xml`.
+- Adding a page: subclass `Page`, inflate its layout, register it in `MainActivity`'s page list, and navigate via `PageManager.navigateTo(pageId)`. Navigation uses a back stack; page views stay inflated so list scroll position is kept when returning from Now Playing and across rotation. `AndroidManifest.xml` sets `enableOnBackInvokedCallback="true"` for predictive back gesture support.
 - `app/src/main/res/values/strings.xml` – UI strings.
 - `app/src/main/AndroidManifest.xml` – permissions and activity/service declarations.
 - `app/build.gradle.kts`, `build.gradle.kts`, `settings.gradle.kts` – AGP 8.13.2, Kotlin 2.2.21, compile/target SDK 36, min SDK 24, Java 17.

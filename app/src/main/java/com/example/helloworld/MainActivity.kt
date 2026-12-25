@@ -15,36 +15,23 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.ListView
-import android.widget.SeekBar
-import android.widget.TextView
-import java.util.Locale
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 
 class MainActivity : Activity(), PlaybackService.Listener {
 
-    private lateinit var adapter: TrackAdapter
-    private lateinit var messageContainer: View
-    private lateinit var statusText: TextView
-    private lateinit var retryButton: Button
-    private lateinit var audioList: ListView
-    private lateinit var nowPlayingTitle: TextView
-    private lateinit var nowPlayingArtist: TextView
-    private lateinit var playPauseButton: Button
-    private lateinit var seekBar: SeekBar
-    private lateinit var elapsedText: TextView
-    private lateinit var totalText: TextView
+    private lateinit var songListPage: SongListPage
+    private lateinit var nowPlayingPage: NowPlayingPage
+    private lateinit var pageManager: PageManager
 
     private var service: PlaybackService? = null
     private var bound = false
     private var permissionDenied = false
-    private var userSeeking = false
+    private var backCallback: Any? = null
 
     private val progressHandler = Handler(Looper.getMainLooper())
     private val progressRunnable = object : Runnable {
@@ -82,68 +69,27 @@ class MainActivity : Activity(), PlaybackService.Listener {
         setContentView(R.layout.activity_main)
 
         val root = findViewById<View>(R.id.root)
-        messageContainer = findViewById(R.id.messageContainer)
-        statusText = findViewById(R.id.statusText)
-        retryButton = findViewById(R.id.retryButton)
-        audioList = findViewById(R.id.audioList)
-        nowPlayingTitle = findViewById(R.id.nowPlayingTitle)
-        nowPlayingArtist = findViewById(R.id.nowPlayingArtist)
-        playPauseButton = findViewById(R.id.playPauseButton)
-        seekBar = findViewById(R.id.seekBar)
-        elapsedText = findViewById(R.id.elapsedText)
-        totalText = findViewById(R.id.totalText)
-
         applyEdgeToEdge(root)
 
-        adapter = TrackAdapter(this, mutableListOf())
-        audioList.adapter = adapter
-        audioList.setOnItemClickListener { _, _, position, _ ->
-            if (service?.tracks?.isNotEmpty() == true) {
-                sendPlayIndex(position)
-            }
+        songListPage = SongListPage(this)
+        nowPlayingPage = NowPlayingPage(this)
+        pageManager = PageManager(
+            findViewById(R.id.pageContainer),
+            listOf(songListPage, nowPlayingPage)
+        )
+        pageManager.onPageChanged = { updateBackHandling() }
+        if (savedInstanceState != null) {
+            pageManager.restoreState(savedInstanceState)
+        } else {
+            pageManager.show(SongListPage.PAGE_ID)
         }
-
-        retryButton.setOnClickListener { onRetryClicked() }
-        playPauseButton.setOnClickListener {
-            if (service?.tracks?.isNotEmpty() == true) {
-                sendServiceAction(PlaybackService.ACTION_TOGGLE)
-            }
-        }
-        findViewById<Button>(R.id.prevButton).setOnClickListener {
-            if (service?.tracks?.isNotEmpty() == true) {
-                sendServiceAction(PlaybackService.ACTION_PREV)
-            }
-        }
-        findViewById<Button>(R.id.nextButton).setOnClickListener {
-            if (service?.tracks?.isNotEmpty() == true) {
-                sendServiceAction(PlaybackService.ACTION_NEXT)
-            }
-        }
-        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    elapsedText.text = formatTime(progress)
-                }
-            }
-
-            override fun onStartTrackingTouch(bar: SeekBar?) {
-                userSeeking = true
-            }
-
-            override fun onStopTrackingTouch(bar: SeekBar?) {
-                userSeeking = false
-                val svc = service
-                if (svc != null && svc.tracks.isNotEmpty()) {
-                    sendSeek(bar?.progress ?: 0)
-                }
-            }
-        })
+        updateBackHandling()
 
         if (hasAudioPermission()) {
             maybeRequestNotificationPermission()
         } else {
             permissionDenied = false
-            showMessage(getString(R.string.permission_needed), showRetry = true)
+            songListPage.showMessage(getString(R.string.permission_needed), showRetry = true)
             requestRuntimePermissions()
         }
     }
@@ -160,7 +106,7 @@ class MainActivity : Activity(), PlaybackService.Listener {
 
     override fun onStop() {
         progressHandler.removeCallbacks(progressRunnable)
-        userSeeking = false
+        nowPlayingPage.cancelSeeking()
         service?.setListener(null)
         if (bound) {
             unbindService(serviceConnection)
@@ -170,8 +116,122 @@ class MainActivity : Activity(), PlaybackService.Listener {
         super.onStop()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pageManager.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backCallback as? OnBackInvokedCallback)?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+            backCallback = null
+        }
+        super.onDestroy()
+    }
+
     override fun onPlaybackChanged() {
         updateUiFromService()
+    }
+
+    fun openNowPlaying() {
+        pageManager.navigateTo(NowPlayingPage.PAGE_ID)
+    }
+
+    fun backToSongList() {
+        if (pageManager.goBack()) {
+            updateBackHandling()
+        }
+    }
+
+    fun playTrack(position: Int) {
+        if (service?.tracks?.isNotEmpty() == true) {
+            sendPlayIndex(position)
+        }
+    }
+
+    fun togglePlayback() {
+        if (service?.tracks?.isNotEmpty() == true) {
+            sendServiceAction(PlaybackService.ACTION_TOGGLE)
+        }
+    }
+
+    fun skipPrevious() {
+        if (service?.tracks?.isNotEmpty() == true) {
+            sendServiceAction(PlaybackService.ACTION_PREV)
+        }
+    }
+
+    fun skipNext() {
+        if (service?.tracks?.isNotEmpty() == true) {
+            sendServiceAction(PlaybackService.ACTION_NEXT)
+        }
+    }
+
+    fun seekTo(positionMs: Int) {
+        val svc = service ?: return
+        if (svc.tracks.isNotEmpty()) {
+            sendSeek(positionMs)
+        }
+    }
+
+    fun onRetryClicked() {
+        if (!hasAudioPermission()) {
+            if (permissionDenied && !shouldShowRequestPermissionRationale(audioPermission)) {
+                // The system will no longer show the dialog: send the user to app settings.
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+                startActivity(intent)
+            } else {
+                requestRuntimePermissions()
+            }
+            return
+        }
+        refreshFromService()
+        maybeRequestNotificationPermission()
+    }
+
+    private fun handleBack(): Boolean {
+        if (pageManager.goBack()) {
+            updateBackHandling()
+            return true
+        }
+        return false
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!handleBack()) {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    private fun updateBackHandling() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val dispatcher = onBackInvokedDispatcher
+            val existing = backCallback as? OnBackInvokedCallback
+            if (pageManager.canGoBack()) {
+                if (existing == null) {
+                    val callback = OnBackInvokedCallback {
+                        if (!handleBack()) {
+                            updateBackHandling()
+                        }
+                    }
+                    backCallback = callback
+                    dispatcher.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        callback
+                    )
+                }
+            } else if (existing != null) {
+                dispatcher.unregisterOnBackInvokedCallback(existing)
+                backCallback = null
+            }
+        }
     }
 
     private fun hasAudioPermission(): Boolean =
@@ -228,33 +288,15 @@ class MainActivity : Activity(), PlaybackService.Listener {
             refreshFromService()
         } else {
             permissionDenied = true
-            showMessage(getString(R.string.permission_denied), showRetry = true)
+            songListPage.showMessage(getString(R.string.permission_denied), showRetry = true)
         }
-    }
-
-    private fun onRetryClicked() {
-        if (!hasAudioPermission()) {
-            if (permissionDenied && !shouldShowRequestPermissionRationale(audioPermission)) {
-                // The system will no longer show the dialog: send the user to app settings.
-                val intent = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", packageName, null)
-                )
-                startActivity(intent)
-            } else {
-                requestRuntimePermissions()
-            }
-            return
-        }
-        refreshFromService()
-        maybeRequestNotificationPermission()
     }
 
     private fun refreshFromService() {
         val svc = service ?: return
         if (!hasAudioPermission()) return
         if (!svc.loadQueueIfNeeded()) {
-            showMessage(getString(R.string.load_failed), showRetry = true)
+            songListPage.showMessage(getString(R.string.load_failed), showRetry = true)
             return
         }
         updateUiFromService()
@@ -263,21 +305,19 @@ class MainActivity : Activity(), PlaybackService.Listener {
     private fun updateUiFromService() {
         val svc = service ?: return
         if (!hasAudioPermission()) return
-        adapter.clear()
-        adapter.addAll(svc.tracks)
-        adapter.notifyDataSetChanged()
+        songListPage.setTracks(svc.tracks)
 
         if (!svc.queueLoaded) return
         if (svc.tracks.isEmpty()) {
-            showMessage(getString(R.string.no_audio_files), showRetry = false)
+            songListPage.showMessage(getString(R.string.no_audio_files), showRetry = false)
         } else {
-            showList()
+            songListPage.showList()
         }
 
         val track = svc.currentTrack()
-        nowPlayingTitle.text = track?.title ?: getString(R.string.nothing_playing)
-        nowPlayingArtist.text = track?.artist ?: ""
-        playPauseButton.text = getString(if (svc.isPlaying) R.string.pause else R.string.play)
+        val playing = svc.isPlaying
+        songListPage.updateNowPlaying(track, playing)
+        nowPlayingPage.updateNowPlaying(track, playing)
         updateProgress()
     }
 
@@ -286,37 +326,7 @@ class MainActivity : Activity(), PlaybackService.Listener {
         val duration = svc?.currentDuration() ?: 0
         val position = svc?.currentPosition() ?: 0
         val hasTrack = svc?.currentTrack() != null
-        seekBar.isEnabled = hasTrack && duration > 0
-        if (duration > 0) {
-            if (seekBar.max != duration) {
-                seekBar.max = duration
-            }
-            totalText.text = formatTime(duration)
-            if (!userSeeking) {
-                val clamped = position.coerceIn(0, duration)
-                seekBar.progress = clamped
-                elapsedText.text = formatTime(clamped)
-            }
-        } else {
-            seekBar.max = 0
-            totalText.text = formatTime(0)
-            if (!userSeeking) {
-                seekBar.progress = 0
-                elapsedText.text = formatTime(0)
-            }
-        }
-    }
-
-    private fun formatTime(ms: Int): String {
-        val totalSeconds = ms.coerceAtLeast(0) / 1000
-        val hours = totalSeconds / 3600
-        val minutes = (totalSeconds % 3600) / 60
-        val seconds = totalSeconds % 60
-        return if (hours > 0) {
-            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(Locale.US, "%d:%02d", minutes, seconds)
-        }
+        nowPlayingPage.updateProgress(duration, position, hasTrack)
     }
 
     private fun sendSeek(positionMs: Int) {
@@ -344,18 +354,6 @@ class MainActivity : Activity(), PlaybackService.Listener {
         } else {
             startService(intent)
         }
-    }
-
-    private fun showMessage(message: String, showRetry: Boolean) {
-        statusText.text = message
-        retryButton.visibility = if (showRetry) View.VISIBLE else View.GONE
-        messageContainer.visibility = View.VISIBLE
-        audioList.visibility = View.GONE
-    }
-
-    private fun showList() {
-        messageContainer.visibility = View.GONE
-        audioList.visibility = View.VISIBLE
     }
 
     private fun applyEdgeToEdge(root: View) {
@@ -411,21 +409,6 @@ class MainActivity : Activity(), PlaybackService.Listener {
             insets
         }
         root.requestApplyInsets()
-    }
-
-    private class TrackAdapter(
-        context: Context,
-        items: MutableList<Track>
-    ) : ArrayAdapter<Track>(context, 0, items) {
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView
-                ?: LayoutInflater.from(context).inflate(R.layout.audio_list_item, parent, false)
-            val track = getItem(position)!!
-            view.findViewById<TextView>(R.id.trackTitle).text = track.title
-            view.findViewById<TextView>(R.id.trackArtist).text = track.artist
-            return view
-        }
     }
 
     companion object {
