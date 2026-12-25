@@ -122,6 +122,7 @@ class MainActivity : Activity(), PlaybackService.Listener {
     }
 
     override fun onDestroy() {
+        pageManager.dispose()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
