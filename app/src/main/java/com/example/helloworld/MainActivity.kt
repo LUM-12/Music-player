@@ -25,6 +25,8 @@ import android.window.OnBackInvokedDispatcher
 class MainActivity : Activity(), PlaybackService.Listener {
 
     private lateinit var songListPage: SongListPage
+    private lateinit var albumsPage: AlbumsPage
+    private lateinit var artistsPage: ArtistsPage
     private lateinit var nowPlayingPage: NowPlayingPage
     private lateinit var pageManager: PageManager
 
@@ -32,6 +34,9 @@ class MainActivity : Activity(), PlaybackService.Listener {
     private var bound = false
     private var permissionDenied = false
     private var backCallback: Any? = null
+    private var libraryTracks: List<Track> = emptyList()
+    private var lastTrack: Track? = null
+    private var lastPlaying = false
 
     private val progressHandler = Handler(Looper.getMainLooper())
     private val progressRunnable = object : Runnable {
@@ -72,11 +77,13 @@ class MainActivity : Activity(), PlaybackService.Listener {
         applyEdgeToEdge(root)
 
         songListPage = SongListPage(this)
+        albumsPage = AlbumsPage(this)
+        artistsPage = ArtistsPage(this)
         nowPlayingPage = NowPlayingPage(this)
         pageManager = PageManager(
             findViewById(R.id.pageContainer),
-            listOf(songListPage, nowPlayingPage)
-        )
+            listOf(songListPage, albumsPage, artistsPage, nowPlayingPage)
+        ) { pageId -> createPageForId(pageId) }
         pageManager.onPageChanged = { updateBackHandling() }
         if (savedInstanceState != null) {
             pageManager.restoreState(savedInstanceState)
@@ -140,7 +147,28 @@ class MainActivity : Activity(), PlaybackService.Listener {
         pageManager.navigateTo(NowPlayingPage.PAGE_ID)
     }
 
-    fun backToSongList() {
+    fun openAlbumSongs(albumName: String) {
+        pageManager.navigateTo(DetailSongListPage.albumPageId(albumName))
+    }
+
+    fun openArtistSongs(artistName: String) {
+        pageManager.navigateTo(DetailSongListPage.artistPageId(artistName))
+    }
+
+    fun selectTab(tab: MainTab) {
+        val pageId = when (tab) {
+            MainTab.SONGS -> SongListPage.PAGE_ID
+            MainTab.ALBUMS -> AlbumsPage.PAGE_ID
+            MainTab.ARTISTS -> ArtistsPage.PAGE_ID
+        }
+        val tabBackStack = when (tab) {
+            MainTab.SONGS -> emptyList()
+            MainTab.ALBUMS, MainTab.ARTISTS -> listOf(SongListPage.PAGE_ID)
+        }
+        pageManager.switchTab(pageId, tabBackStack)
+    }
+
+    fun navigateBack() {
         if (pageManager.goBack()) {
             updateBackHandling()
         }
@@ -150,6 +178,16 @@ class MainActivity : Activity(), PlaybackService.Listener {
         if (service?.tracks?.isNotEmpty() == true) {
             sendPlayIndex(position)
         }
+    }
+
+    fun playQueue(tracks: List<Track>, position: Int) {
+        if (tracks.isEmpty() || position !in tracks.indices) return
+        val ids = LongArray(tracks.size) { tracks[it].id }
+        val intent = Intent(this, PlaybackService::class.java)
+            .setAction(PlaybackService.ACTION_PLAY_QUEUE)
+            .putExtra(PlaybackService.EXTRA_INDEX, position)
+            .putExtra(PlaybackService.EXTRA_TRACK_IDS, ids)
+        startPlaybackService(intent)
     }
 
     fun togglePlayback() {
@@ -306,20 +344,47 @@ class MainActivity : Activity(), PlaybackService.Listener {
     private fun updateUiFromService() {
         val svc = service ?: return
         if (!hasAudioPermission()) return
-        songListPage.setTracks(svc.tracks)
-
         if (!svc.queueLoaded) return
+
+        if (libraryTracks != svc.tracks) {
+            libraryTracks = svc.tracks.toList()
+        }
         if (svc.tracks.isEmpty()) {
             songListPage.showMessage(getString(R.string.no_audio_files), showRetry = false)
         } else {
             songListPage.showList()
         }
+        for (page in pageManager.allPages()) {
+            page.onLibraryChanged(libraryTracks)
+        }
 
         val track = svc.currentTrack()
         val playing = svc.isPlaying
-        songListPage.updateNowPlaying(track, playing)
-        nowPlayingPage.updateNowPlaying(track, playing)
+        lastTrack = track
+        lastPlaying = playing
+        for (page in pageManager.allPages()) {
+            page.updateNowPlaying(track, playing)
+        }
         updateProgress()
+    }
+
+    private fun createPageForId(pageId: String): Page? {
+        val page = when {
+            pageId.startsWith(DetailSongListPage.ALBUM_PREFIX) -> DetailSongListPage(
+                this,
+                DetailSongListPage.Kind.ALBUM,
+                pageId.substring(DetailSongListPage.ALBUM_PREFIX.length)
+            )
+            pageId.startsWith(DetailSongListPage.ARTIST_PREFIX) -> DetailSongListPage(
+                this,
+                DetailSongListPage.Kind.ARTIST,
+                pageId.substring(DetailSongListPage.ARTIST_PREFIX.length)
+            )
+            else -> return null
+        }
+        page.onLibraryChanged(libraryTracks)
+        page.updateNowPlaying(lastTrack, lastPlaying)
+        return page
     }
 
     private fun updateProgress() {

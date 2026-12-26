@@ -43,7 +43,7 @@ class NowPlayingPage(activity: MainActivity) : Page(activity) {
         totalText = view.findViewById(R.id.totalText)
 
         view.findViewById<Button>(R.id.backButton).setOnClickListener {
-            activity.backToSongList()
+            activity.navigateBack()
         }
         playPauseButton.setOnClickListener {
             activity.togglePlayback()
@@ -78,7 +78,7 @@ class NowPlayingPage(activity: MainActivity) : Page(activity) {
         }
     }
 
-    fun updateNowPlaying(track: Track?, isPlaying: Boolean) {
+    override fun updateNowPlaying(track: Track?, isPlaying: Boolean) {
         nowPlayingTitle.text = track?.title ?: activity.getString(R.string.nothing_playing)
         nowPlayingArtist.text = track?.artist ?: ""
         playPauseButton.text =

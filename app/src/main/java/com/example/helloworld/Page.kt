@@ -43,6 +43,14 @@ abstract class Page(val activity: MainActivity) {
     open fun onHidden() {}
 
     open fun onDestroy() {}
+
+    open fun saveState(outState: Bundle) {}
+
+    open fun restoreState(state: Bundle?) {}
+
+    open fun onLibraryChanged(tracks: List<Track>) {}
+
+    open fun updateNowPlaying(track: Track?, isPlaying: Boolean) {}
 }
 
 /**
@@ -57,11 +65,13 @@ abstract class Page(val activity: MainActivity) {
  */
 class PageManager(
     private val container: ViewGroup,
-    private val pages: List<Page>
+    initialPages: List<Page>,
+    private val pageFactory: ((String) -> Page?)? = null
 ) {
-    private val pagesById = pages.associateBy { it.id }
+    private val pagesById = LinkedHashMap<String, Page>()
     private val views = mutableMapOf<String, View>()
     private val backStack = ArrayDeque<String>()
+    private val inflater = LayoutInflater.from(container.context)
 
     private var transitionAnimator: ValueAnimator? = null
     private var touchBlocker: View? = null
@@ -72,15 +82,28 @@ class PageManager(
     var onPageChanged: ((String) -> Unit)? = null
 
     init {
-        val inflater = LayoutInflater.from(container.context)
-        for (page in pages) {
-            val view = page.onCreateView(inflater, container)
-            view.visibility = View.GONE
-            container.addView(view)
-            views[page.id] = view
-            page.onViewCreated(view)
+        for (page in initialPages) {
+            registerPage(page)
         }
     }
+
+    private fun registerPage(page: Page) {
+        val view = page.onCreateView(inflater, container)
+        view.visibility = View.GONE
+        container.addView(view)
+        pagesById[page.id] = page
+        views[page.id] = view
+        page.onViewCreated(view)
+    }
+
+    private fun resolvePage(pageId: String): Page? {
+        pagesById[pageId]?.let { return it }
+        val created = pageFactory?.invoke(pageId) ?: return null
+        registerPage(created)
+        return created
+    }
+
+    fun allPages(): List<Page> = pagesById.values.toList()
 
     fun show(pageId: String, addToBackStack: Boolean = false) {
         switchTo(pageId, addToBackStack = addToBackStack, forward = true, animate = false)
@@ -88,6 +111,26 @@ class PageManager(
 
     fun navigateTo(pageId: String) {
         switchTo(pageId, addToBackStack = true, forward = true, animate = true)
+    }
+
+    fun switchTab(pageId: String, tabBackStack: List<String>) {
+        resolvePage(pageId) ?: throw IllegalArgumentException("Unknown page: $pageId")
+        if (currentPageId == pageId) {
+            replaceBackStack(tabBackStack, pageId)
+            onPageChanged?.invoke(pageId)
+            return
+        }
+        replaceBackStack(tabBackStack, pageId)
+        switchTo(pageId, addToBackStack = false, forward = true, animate = true)
+    }
+
+    private fun replaceBackStack(tabBackStack: List<String>, targetId: String) {
+        backStack.clear()
+        for (pageId in tabBackStack) {
+            if (pageId != targetId && resolvePage(pageId) != null) {
+                backStack.addLast(pageId)
+            }
+        }
     }
 
     fun canGoBack(): Boolean = backStack.isNotEmpty()
@@ -101,27 +144,42 @@ class PageManager(
     fun saveState(outState: Bundle) {
         outState.putString(KEY_CURRENT_PAGE, currentPageId)
         outState.putStringArrayList(KEY_BACK_STACK, ArrayList(backStack))
+        val pageStates = Bundle()
+        for ((pageId, page) in pagesById) {
+            val pageState = Bundle()
+            page.saveState(pageState)
+            pageStates.putBundle(pageId, pageState)
+        }
+        outState.putBundle(KEY_PAGE_STATES, pageStates)
     }
 
     fun restoreState(state: Bundle) {
         val savedCurrent = state.getString(KEY_CURRENT_PAGE)
         val savedStack = state.getStringArrayList(KEY_BACK_STACK)
+        val savedPageStates = state.getBundle(KEY_PAGE_STATES)
+        if (savedPageStates != null) {
+            for (pageId in savedPageStates.keySet()) {
+                val page = resolvePage(pageId) ?: continue
+                page.restoreState(savedPageStates.getBundle(pageId))
+            }
+        }
         backStack.clear()
         if (savedStack != null) {
             for (pageId in savedStack) {
-                if (pageId in pagesById && pageId != savedCurrent) {
+                if (pageId != savedCurrent && resolvePage(pageId) != null) {
                     backStack.addLast(pageId)
                 }
             }
         }
-        val target = savedCurrent?.takeIf { it in pagesById } ?: pagesById.keys.first()
+        val target = savedCurrent?.takeIf { resolvePage(it) != null }
+            ?: pagesById.keys.first()
         // Never animate when restoring state (rotation or saved instance).
         show(target, addToBackStack = false)
     }
 
     fun dispose() {
         cancelTransition(removeBlocker = true)
-        for (page in pages) {
+        for (page in pagesById.values.toList()) {
             page.onDestroy()
         }
     }
@@ -132,7 +190,7 @@ class PageManager(
         forward: Boolean,
         animate: Boolean
     ) {
-        val target = requireNotNull(pagesById[pageId]) { "Unknown page: $pageId" }
+        val target = requireNotNull(resolvePage(pageId)) { "Unknown page: $pageId" }
         val current = currentPageId
         if (current == pageId) return
 
@@ -321,5 +379,6 @@ class PageManager(
     companion object {
         private const val KEY_CURRENT_PAGE = "current_page"
         private const val KEY_BACK_STACK = "back_stack"
+        private const val KEY_PAGE_STATES = "page_states"
     }
 }

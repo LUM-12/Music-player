@@ -3,6 +3,7 @@
     <string name="app_name">Music Player</string>
     <string name="unknown_title">Unknown title</string>
     <string name="unknown_artist">Unknown artist</string>
+    <string name="unknown_album">Unknown album</string>
     <string name="permission_needed">Permission is needed to list the audio files on this device.</string>
     <string name="permission_denied">Permission denied. Allow access to audio files to see your music.</string>
     <string name="no_audio_files">No audio files found on this device.</string>
@@ -15,5 +16,12 @@
     <string name="next">Next</string>
     <string name="back">Back</string>
     <string name="album_art">Album art</string>
+    <string name="tab_songs">Songs</string>
+    <string name="tab_albums">Albums</string>
+    <string name="tab_artists">Artists</string>
     <string name="notification_channel_name">Playback</string>
+    <plurals name="song_count">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
 </resources>

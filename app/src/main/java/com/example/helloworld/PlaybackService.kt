@@ -52,8 +52,9 @@ class PlaybackService : Service() {
 
     private lateinit var mediaSession: MediaSession
 
+    private val library = mutableListOf<Track>()
     private val queue = mutableListOf<Track>()
-    val tracks: List<Track> get() = queue
+    val tracks: List<Track> get() = library
     var queueLoaded = false
         private set
     var currentIndex = -1
@@ -206,6 +207,8 @@ class PlaybackService : Service() {
         if (queueLoaded) return true
         if (!hasAudioPermission()) return false
         val found = queryAudioTracks() ?: return false
+        library.clear()
+        library.addAll(found)
         queue.clear()
         queue.addAll(found)
         queueLoaded = true
@@ -220,7 +223,7 @@ class PlaybackService : Service() {
             stopPlaybackAndStopSelf()
             return START_NOT_STICKY
         }
-        if (queue.isEmpty()) {
+        if (library.isEmpty()) {
             stopPlaybackAndStopSelf()
             return START_NOT_STICKY
         }
@@ -228,8 +231,30 @@ class PlaybackService : Service() {
         when (action) {
             ACTION_PLAY_INDEX -> {
                 val index = intent?.getIntExtra(EXTRA_INDEX, -1) ?: -1
-                if (index in queue.indices) {
+                if (index in library.indices) {
+                    queue.clear()
+                    queue.addAll(library)
                     playIndex(index)
+                } else {
+                    stopPlaybackAndStopSelf()
+                }
+            }
+            ACTION_PLAY_QUEUE -> {
+                val ids = intent?.getLongArrayExtra(EXTRA_TRACK_IDS)
+                val index = intent?.getIntExtra(EXTRA_INDEX, -1) ?: -1
+                if (ids != null && index in ids.indices) {
+                    val byId = library.associateBy { it.id }
+                    val selected = mutableListOf<Track>()
+                    for (id in ids) {
+                        byId[id]?.let { selected.add(it) }
+                    }
+                    if (index in selected.indices) {
+                        queue.clear()
+                        queue.addAll(selected)
+                        playIndex(index)
+                    } else {
+                        stopPlaybackAndStopSelf()
+                    }
                 } else {
                     stopPlaybackAndStopSelf()
                 }
@@ -273,16 +298,22 @@ class PlaybackService : Service() {
 
     private fun queryAudioTracks(): List<Track>? {
         val found = mutableListOf<Track>()
-        val projection = arrayOf(
+        val supportsDiscNumber = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.DISPLAY_NAME
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.TRACK
         )
+        if (supportsDiscNumber) {
+            projection.add(MediaStore.Audio.Media.DISC_NUMBER)
+        }
         return try {
             contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
+                projection.toTypedArray(),
                 null,
                 null,
                 "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
@@ -291,6 +322,13 @@ class PlaybackService : Service() {
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+                val discCol = if (supportsDiscNumber) {
+                    cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISC_NUMBER)
+                } else {
+                    -1
+                }
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val rawTitle = cursor.getString(titleCol)
@@ -302,10 +340,24 @@ class PlaybackService : Service() {
                     val artist = rawArtist?.takeIf {
                         it.isNotBlank() && it != MediaStore.UNKNOWN_STRING
                     } ?: getString(R.string.unknown_artist)
+                    val rawAlbum = cursor.getString(albumCol)
+                    val album = rawAlbum?.takeIf {
+                        it.isNotBlank() && it != MediaStore.UNKNOWN_STRING
+                    } ?: getString(R.string.unknown_album)
+                    val trackNumber = if (cursor.isNull(trackCol)) {
+                        0
+                    } else {
+                        cursor.getInt(trackCol)
+                    }
+                    val discNumber = if (discCol >= 0 && !cursor.isNull(discCol)) {
+                        cursor.getInt(discCol)
+                    } else {
+                        0
+                    }
                     val uri = ContentUris.withAppendedId(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id
                     )
-                    found.add(Track(id, title, artist, uri))
+                    found.add(Track(id, title, artist, uri, album, discNumber, trackNumber))
                 }
             }
             found
@@ -671,6 +723,8 @@ class PlaybackService : Service() {
         }
         currentArt = null
         releasePlayer(abandonFocus = true)
+        queue.clear()
+        queue.addAll(library)
         currentIndex = -1
         consecutiveFailures = 0
         if (::mediaSession.isInitialized) {
@@ -728,6 +782,7 @@ class PlaybackService : Service() {
 
     companion object {
         const val ACTION_PLAY_INDEX = "com.example.helloworld.action.PLAY_INDEX"
+        const val ACTION_PLAY_QUEUE = "com.example.helloworld.action.PLAY_QUEUE"
         const val ACTION_TOGGLE = "com.example.helloworld.action.TOGGLE"
         const val ACTION_PREV = "com.example.helloworld.action.PREV"
         const val ACTION_NEXT = "com.example.helloworld.action.NEXT"
@@ -735,6 +790,7 @@ class PlaybackService : Service() {
         const val ACTION_STOP = "com.example.helloworld.action.STOP"
         const val EXTRA_INDEX = "extra_index"
         const val EXTRA_POSITION = "extra_position"
+        const val EXTRA_TRACK_IDS = "extra_track_ids"
 
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 42
